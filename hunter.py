@@ -27,10 +27,10 @@ compartment_id = os.getenv("OCI_COMPARTMENT")
 subnet_id = os.getenv("OCI_SUBNET_ID")
 ssh_pub_key = os.getenv("SSH_PUBLIC_KEY")
 
-OCPUS = float(os.getenv("OCI_OCPUS", "2.0"))
-MEMORY_GBS = float(os.getenv("OCI_MEMORY_GBS", "12.0"))
+# Ajustado para o Shape Micro fixo (AMD x86 - 1 OCPU / 1 GB RAM)
+SHAPE = "VM.Standard.E2.1.Micro"
 
-SLEEP_SECONDS = int(os.getenv("SLEEP_SECONDS", "45"))
+SLEEP_SECONDS = int(os.getenv("SLEEP_SECONDS", "30"))
 MAX_RUNTIME_SECONDS = int(os.getenv("MAX_RUNTIME_SECONDS", "21000"))
 
 compute_client = ComputeClient(config)
@@ -55,17 +55,18 @@ def get_availability_domain():
 
 
 def get_image_id():
+    # Busca imagem do Ubuntu 22.04 compatível com o shape AMD Micro
     images = compute_client.list_images(
         compartment_id=compartment_id,
         operating_system="Canonical Ubuntu",
         operating_system_version="22.04",
-        shape="VM.Standard.A1.Flex",
+        shape=SHAPE,
         sort_by="TIMECREATED",
         sort_order="DESC"
     ).data
 
     if not images:
-        print("Erro: Nenhuma imagem do Ubuntu 22.04 encontrada para VM.Standard.A1.Flex.")
+        print(f"Erro: Nenhuma imagem do Ubuntu 22.04 encontrada para o shape {SHAPE}.")
         sys.exit(1)
 
     return images[0].id
@@ -77,15 +78,12 @@ def try_launch_instance(image_id, availability_domain):
         assign_public_ip=True
     )
 
+    # Removido o 'shape_config' pois a VM.Standard.E2.1.Micro possui recursos fixos
     launch_details = LaunchInstanceDetails(
         compartment_id=compartment_id,
         availability_domain=availability_domain,
-        shape="VM.Standard.A1.Flex",
-        shape_config={
-            "ocpus": OCPUS,
-            "memory_in_gbs": MEMORY_GBS
-        },
-        display_name="instance-hunter-auto",
+        shape=SHAPE,
+        display_name="instance-micro-auto",
         image_id=image_id,
         create_vnic_details=vnic_details,
         metadata={
@@ -111,11 +109,11 @@ def main():
     ad_name = get_availability_domain()
     image_id = get_image_id()
     
-    print(f"--- Inicialização do OCI Hunter ---")
+    print(f"--- Inicialização do OCI Hunter (Modo Micro) ---")
     print(f"Região: {config['region']} | AD: {ad_name}")
+    print(f"Shape: {SHAPE} (1 OCPU | 1 GB RAM)")
     print(f"Imagem Ubuntu ID: {image_id}")
-    print(f"Configuração Solicitada: {OCPUS} OCPUs | {MEMORY_GBS} GB RAM")
-    print(f"------------------------------------")
+    print(f"------------------------------------------------")
 
     start_time = time.time()
     tentativa = 0
@@ -138,7 +136,7 @@ def main():
 
             if e.code in ["LimitExceeded", "QuotaExceeded"]:
                 print(f"[{timestamp}] Erro de limite atingido ({e.code}): {e.message}")
-                print("Verifique se as especificações (OCPUs/RAM) excedem a quota disponível na conta.")
+                print("Verifique se as especificações excedem a quota disponível na conta.")
                 sys.exit(1)
 
             backoff = get_backoff_seconds(e)
