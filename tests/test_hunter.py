@@ -77,6 +77,29 @@ class HunterRules(unittest.TestCase):
         self.assertEqual(h.run(), 2)
         self.assertEqual(h.launch.call_count, 1)
 
+    @patch("hunter.all_rows", side_effect=lambda method, *args, **kwargs: method(*args, **kwargs))
+    def test_inventory_volume_keyword_only(self, all_rows):
+        h = Hunter.__new__(Hunter)
+        h.root = h.compartment = "root"
+        h.ads = ["AD-1"]
+        h.allow_micro = True
+        h.identity = Mock()
+        h.identity.list_compartments.return_value = []
+        h.compute = Mock()
+        h.compute.list_instances.return_value = [
+            SimpleNamespace(id="existing", lifecycle_state="RUNNING", shape=MICRO)
+        ]
+        h.storage = Mock()
+        def volumes(*, compartment_id):
+            return [SimpleNamespace(id="vol", lifecycle_state="AVAILABLE", size_in_gbs=50)]
+        h.storage.list_volumes.side_effect = volumes
+        h.storage.list_boot_volumes.return_value = []
+        h.limits = Mock()
+        h.limits.get_resource_availability.return_value.data = SimpleNamespace(
+            fractional_usage=0, used=0)
+        self.assertEqual(h.inventory(), ({"existing"}, (0, 0, 1, 50)))
+        h.storage.list_volumes.assert_called_once_with(compartment_id="root")
+
     def test_errors(self):
         self.assertEqual(classify(SimpleNamespace(status=500, code="InternalError", message="Out of host capacity.")), "capacity")
         self.assertEqual(classify(SimpleNamespace(status=429, code="TooManyRequests", message="")), "throttle")

@@ -155,7 +155,7 @@ class Hunter:
         for cid in sorted(ids):
             instances.extend(i for i in all_rows(self.compute.list_instances, cid)
                              if i.lifecycle_state != "TERMINATED")
-            for v in all_rows(self.storage.list_volumes, cid):
+            for v in all_rows(self.storage.list_volumes, compartment_id=cid):
                 if v.lifecycle_state != "TERMINATED":
                     volumes[v.id] = v.size_in_gbs
             for ad in self.ads:
