@@ -18,7 +18,7 @@ MAX_CORES = 2
 MAX_MEMORY = 12
 MAX_STORAGE = 200
 DEAD = {"TERMINATED", "TERMINATING"}
-PENDING = {"PROVISIONING", "CREATING", "STARTING", "MOVING"}
+PENDING = {"PROVISIONING", "CREATING", "STARTING", "MOVING", "TERMINATING"}
 
 
 @dataclass(frozen=True)
@@ -154,13 +154,13 @@ class Hunter:
         volumes = {}
         for cid in sorted(ids):
             instances.extend(i for i in all_rows(self.compute.list_instances, cid)
-                             if i.lifecycle_state not in DEAD)
+                             if i.lifecycle_state != "TERMINATED")
             for v in all_rows(self.storage.list_volumes, cid):
-                if v.lifecycle_state not in DEAD:
+                if v.lifecycle_state != "TERMINATED":
                     volumes[v.id] = v.size_in_gbs
             for ad in self.ads:
                 for v in all_rows(self.storage.list_boot_volumes, compartment_id=cid, availability_domain=ad):
-                    if v.lifecycle_state not in DEAD:
+                    if v.lifecycle_state != "TERMINATED":
                         volumes[v.id] = v.size_in_gbs
         # Não criar enquanto houver provisionamento em andamento: o volume
         # correspondente pode ainda não aparecer no inventário.

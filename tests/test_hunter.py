@@ -1,6 +1,8 @@
 import unittest
 from types import SimpleNamespace
-from hunter import A1, MICRO, Profile, profiles, remaining_profiles, eligible, classify, delay
+from unittest.mock import Mock, patch
+import oci
+from hunter import A1, MICRO, Hunter, Profile, profiles, remaining_profiles, eligible, classify, delay
 
 
 class HunterRules(unittest.TestCase):
@@ -32,6 +34,48 @@ class HunterRules(unittest.TestCase):
         self.assertEqual(remaining_profiles((2, 12, 2, 150)), [])
         self.assertTrue(all(eligible(p, 1, 4, 1, 100)
                             for p in remaining_profiles((1, 4, 1, 100))))
+
+    @patch("hunter.time.sleep")
+    def test_run_continues_after_success(self, sleep):
+        h = Hunter.__new__(Hunter)
+        h.runtime = 120
+        h.minimum = 90
+        h.allow_micro = True
+        h.setup = Mock()
+        h.target_ads = ["AD-1"]
+        h.images = {A1: "arm-image", MICRO: "micro-image"}
+        h.available_shapes = {"AD-1": {A1, MICRO}}
+        h.inventory = Mock(side_effect=[
+            ({"existing"}, (0, 0, 1, 50)),
+            ({"existing", "arm"}, (2, 12, 1, 100)),
+            ({"existing", "arm", "amd"}, (2, 12, 2, 150)),
+        ])
+        h.launch = Mock(side_effect=[SimpleNamespace(id="arm"), SimpleNamespace(id="amd")])
+        h.compute = Mock()
+        h.compute.get_instance.return_value.data.lifecycle_state = "RUNNING"
+        self.assertEqual(h.run(), 0)
+        self.assertEqual([c.args[0].shape for c in h.launch.call_args_list], [A1, MICRO])
+        self.assertEqual(h.inventory.call_count, 3)
+
+    @patch("hunter.time.sleep")
+    def test_run_waits_for_inventory_reconciliation(self, sleep):
+        h = Hunter.__new__(Hunter)
+        h.runtime = 120
+        h.minimum = 90
+        h.allow_micro = True
+        h.setup = Mock()
+        h.target_ads = ["AD-1"]
+        h.images = {A1: "arm-image", MICRO: "micro-image"}
+        h.available_shapes = {"AD-1": {A1, MICRO}}
+        h.inventory = Mock(side_effect=[
+            ({"existing"}, (0, 0, 1, 50)),
+            ({"existing", "arm"}, (2, 12, 1, 50)),
+        ])
+        h.launch = Mock(return_value=SimpleNamespace(id="arm"))
+        h.compute = Mock()
+        h.compute.get_instance.return_value.data.lifecycle_state = "RUNNING"
+        self.assertEqual(h.run(), 2)
+        self.assertEqual(h.launch.call_count, 1)
 
     def test_errors(self):
         self.assertEqual(classify(SimpleNamespace(status=500, code="InternalError", message="Out of host capacity.")), "capacity")
