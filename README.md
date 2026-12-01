@@ -1,53 +1,27 @@
 # OCI Instance Hunter
 
-[![GitHub Actions](https://img.shields.io/github/actions/workflow/status/pethersonzada/oci-instance-hunter/hunter.yml?style=flat-square&logo=github-actions&logoColor=white&label=Automation)](https://github.com/pethersonzada/oci-instance-hunter/actions/workflows/hunter.yml)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Oracle Cloud](https://img.shields.io/badge/Oracle%20Cloud-Always%20Free-F80000?style=flat-square&logo=oracle&logoColor=white)](https://www.oracle.com/cloud/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-00C7B7?style=flat-square&logo=opensourceinitiative&logoColor=white)](LICENSE)
+Automação em Python e GitHub Actions para provisionar uma única VM na Oracle Cloud, priorizando a franquia Always Free na home region.
 
-Automação inteligente construída com Python e GitHub Actions para tentar alocar recorrentemente uma instância na Oracle Cloud Infrastructure (OCI).
+## Estratégia
 
-## Como Funciona
+- Ciclos agendados a cada seis horas (UTC), com busca por até 350 minutos e limite do job de 355 minutos. O GitHub pode atrasar ou deixar de executar agendamentos.
+- Ordem padrão: Ampere A1 Flex 2 OCPUs/12 GB, 1 OCPU/6 GB e 1 OCPU/4 GB. AMD E2.1.Micro (1 GB) é alternativa opcional no disparo manual, para não encerrar a busca ARM com uma máquina pequena.
+- Rotação de perfis e domínios compatíveis após falta de capacidade; espera mínima de 90 segundos e backoff progressivo para HTTP 429, respeitando Retry-After quando informado em segundos.
+- Uma instância por vez: identifica máquinas anteriores pelo nome ou tag, inclusive paradas/provisionando. Erros incertos interrompem o ciclo.
+- Antes de criar: confere home region, shapes com classificação gratuita, imagens Ubuntu 22.04 de plataforma, uso regional de A1 e volumes, e limita o disco de boot a 50 GB. Se não conseguir verificar o inventário, interrompe. Os limites conservadores são 2 OCPUs/12 GB A1, até duas Micro e 200 GB combinados de volumes; consulte a documentação vigente da Oracle. Não é uma garantia de faturamento zero em contas pagas ou com uso externo concorrente.
+- Código de saída 0 apenas para instância RUNNING; 2 para ciclo sem VM confirmada ou provisionamento pendente; 1 para erro. O agendamento continua normalmente após uma falha.
+- Não altera, exclui ou redimensiona outras máquinas.
 
-Como a demanda por instâncias Ampere A1 gratuitas é extremamente alta, as regiões costumam sofrer com escassez de hardware (`Out of host capacity`). Este projeto resolve isso automatizando o processo:
+## Secrets existentes
 
-1. Um script em Python utiliza o SDK oficial da OCI para solicitar a criação de uma instância Flex.
-2. O **GitHub Actions** dispara o script automaticamente a cada 2 minutos (`cron`).
-3. O robô tenta a alocação de forma incansável até que a Oracle libere capacidade na região configurada.
+Configure em Settings > Secrets and variables > Actions: OCI_USER, OCI_PRIVATE_KEY, OCI_FINGERPRINT, OCI_TENANCY, OCI_COMPARTMENT, OCI_SUBNET_ID, SSH_PUBLIC_KEY e OCI_REGION (opcional; padrão sa-saopaulo-1).
 
----
+A identidade OCI precisa listar os compartimentos, instâncias, volumes, regiões, limites, imagens e shapes na home region, consultar a subnet e criar a instância. Se faltar permissão, o script falha de forma conservadora. Mantenha a conta gratuita, não altere a modalidade de faturamento.
 
-## Tecnologias Utilizadas
+## Execução
 
-* **Python 3.10+**
-* **Oracle Cloud Infrastructure Python SDK (`oci`)**
-* **GitHub Actions** (para orquestração e execução agendada)
+O workflow usa `cron: '0 */6 * * *'`. Também pode ser disparado em Actions > OCI Instance Hunter > Run workflow. Para aceitar a Micro, selecione allow_micro. Uma VM menor encontrada encerra a busca; uma ampliação posterior depende da disponibilidade OCI.
 
----
+Os testes unitários validam as regras sem chamadas reais à OCI.
 
-## Configuração das Secrets no GitHub
-
-Para que o script funcione, você deve configurar as seguintes **Repository Secrets** nas configurações do seu repositório GitHub (`Settings > Secrets and variables > Actions`):
-
-| Nome da Secret | Descrição |
-| :--- | :--- |
-| `OCI_USER` | OCID do usuário da OCI |
-| `OCI_PRIVATE_KEY` | Conteúdo da chave privada PEM gerada para a API |
-| `OCI_FINGERPRINT` | Fingerprint da chave da API |
-| `OCI_TENANCY` | OCID da tenancy |
-| `OCI_REGION` | Região alvo (ex: `sa-saopaulo-1`) |
-| `OCI_COMPARTMENT` | OCID do compartment onde a instância será criada |
-| `OCI_SUBNET_ID` | OCID da Subnet da VCN |
-| `SSH_PUBLIC_KEY` | Chave pública SSH para acesso à máquina |
-
----
-
-## Agendamento (Cron)
-
-O workflow está configurado no diretório `.github/workflows/hunter.yml` para rodar de 2 em 2 minutos de forma autônoma:
-
-```yaml
-on:
-  schedule:
-    - cron: '*/2 * * * *'
-  workflow_dispatch:
+[Documentação Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
