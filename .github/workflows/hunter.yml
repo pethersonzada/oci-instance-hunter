@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
-    inputs:
-      allow_micro:
-        description: 'Aceitar AMD Micro de 1 GB como último recurso'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -42,5 +37,5 @@ jobs:
           SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
           SLEEP_SECONDS: "90"
           MAX_RUNTIME_SECONDS: "21000"
-          ALLOW_MICRO: ${{ inputs.allow_micro || false }}
+          ALLOW_MICRO: "true"
         run: python -u hunter.py

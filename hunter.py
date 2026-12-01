@@ -1,4 +1,4 @@
-"""Busca uma única VM Always Free, com tentativas limitadas e proteção de cota."""
+"""Busca VMs Always Free até preencher a franquia, com tentativas limitadas e proteção de cota."""
 import os
 import random
 import sys
@@ -18,6 +18,7 @@ MAX_CORES = 2
 MAX_MEMORY = 12
 MAX_STORAGE = 200
 DEAD = {"TERMINATED", "TERMINATING"}
+PENDING = {"PROVISIONING", "CREATING", "STARTING", "MOVING"}
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,26 @@ class Profile:
 def profiles(allow_micro=False):
     result = [Profile(A1, 2, 12), Profile(A1, 1, 6), Profile(A1, 1, 4)]
     if allow_micro:
+        result.append(Profile(MICRO, 1, 1))
+    return result
+
+
+def remaining_profiles(usage, allow_micro=True):
+    cores, memory, micro, storage = usage
+    if storage + BOOT_GB > MAX_STORAGE:
+        return []
+    result = []
+    free_cores = int(MAX_CORES - cores)
+    free_mem = int(MAX_MEMORY - memory)
+    if free_cores >= 2 and free_mem >= 2:
+        result.append(Profile(A1, 2, free_mem))
+    if free_cores >= 1 and free_mem >= 1:
+        # Com uma ARM existente, aproveite primeiro toda a RAM restante.
+        first = min(6, free_mem) if free_cores >= 2 else free_mem
+        result.append(Profile(A1, 1, first))
+        if first > 4:
+            result.append(Profile(A1, 1, 4))
+    if allow_micro and micro < 2:
         result.append(Profile(MICRO, 1, 1))
     return result
 
@@ -83,7 +104,7 @@ class Hunter:
         self.ssh = os.environ["SSH_PUBLIC_KEY"]
         self.minimum = max(60, int(os.getenv("SLEEP_SECONDS", "90")))
         self.runtime = min(21000, max(1, int(os.getenv("MAX_RUNTIME_SECONDS", "21000"))))
-        self.allow_micro = os.getenv("ALLOW_MICRO", "false").lower() == "true"
+        self.allow_micro = os.getenv("ALLOW_MICRO", "true").lower() == "true"
         opts = dict(retry_strategy=oci.retry.NoneRetryStrategy(), timeout=(10, 40))
         self.compute = oci.core.ComputeClient(self.config, **opts)
         self.identity = oci.identity.IdentityClient(self.config, **opts)
@@ -141,9 +162,10 @@ class Hunter:
                 for v in all_rows(self.storage.list_boot_volumes, compartment_id=cid, availability_domain=ad):
                     if v.lifecycle_state not in DEAD:
                         volumes[v.id] = v.size_in_gbs
-        for i in instances:
-            if i.display_name in {NAME, OLD_NAME} or (i.freeform_tags or {}).get("managed-by") == TAG:
-                return i, None
+        # Não criar enquanto houver provisionamento em andamento: o volume
+        # correspondente pode ainda não aparecer no inventário.
+        if any(i.shape in {A1, MICRO} and i.lifecycle_state in PENDING for i in instances):
+            raise RuntimeError("Provisionamento pendente; aguarde o próximo ciclo.")
         cores = memory = micro = 0
         for ad in self.ads:
             # Os limites A1 incluem consumo de outros compartimentos e Container Instances.
@@ -165,12 +187,13 @@ class Hunter:
         micro = max(micro, sum(i.shape == MICRO for i in instances))
         storage = sum(volumes.values())
         log(f"Uso regional: ARM {cores} OCPUs/{memory} GB; Micro {micro}; volumes {storage} GB.")
-        return None, (cores, memory, micro, storage)
+        return {i.id for i in instances}, (cores, memory, micro, storage)
 
     def launch(self, p, ad):
         m = oci.core.models
         kwargs = dict(compartment_id=self.compartment, availability_domain=ad, shape=p.shape,
-                      display_name=NAME, freeform_tags={"managed-by": TAG},
+                      display_name=f"{NAME}-{'arm' if p.shape == A1 else 'amd'}-{uuid.uuid4().hex[:8]}",
+                      freeform_tags={"managed-by": TAG},
                       create_vnic_details=m.CreateVnicDetails(subnet_id=self.subnet, assign_public_ip=True),
                       source_details=m.InstanceSourceViaImageDetails(
                           image_id=self.images[p.shape], boot_volume_size_in_gbs=BOOT_GB,
@@ -184,43 +207,66 @@ class Hunter:
     def run(self):
         deadline = time.monotonic() + self.runtime
         self.setup()
-        streak = attempts = index = 0
+        streak = attempts = index = created = 0
         last_inventory = -float("inf")
         blocked = set()
-        candidates = [(p, ad) for p in profiles(self.allow_micro) for ad in self.target_ads
-                      if p.shape in self.images and p.shape in self.available_shapes[ad]]
-        if not candidates:
-            raise RuntimeError("Nenhuma combinação de shape e AD elegível.")
+        # Uma reserva local só é liberada quando a VM e seu volume aparecem
+        # no inventário OCI. Se não for possível reconciliar, pare com segurança.
+        reservation = None
         while time.monotonic() < deadline:
+            p = ad = None
             try:
                 if time.monotonic() - last_inventory >= 900:
-                    existing, usage = self.inventory()
-                    if existing:
-                        log(f"Instância já registrada: {existing.display_name}, {existing.lifecycle_state}. Nenhuma duplicata criada.")
-                        return 0 if existing.lifecycle_state == "RUNNING" else 2
+                    instance_ids, usage = self.inventory()
+                    if reservation:
+                        new_id, previous_storage = reservation
+                        if new_id not in instance_ids or usage[3] < previous_storage + BOOT_GB:
+                            log("Inventário ainda não reflete a última criação; nenhuma nova VM neste ciclo.")
+                            return 2
+                        reservation = None
                     last_inventory = time.monotonic()
-                choices = [(p, ad) for p, ad in candidates if eligible(p, *usage) and (p, ad) not in blocked]
+                desired = remaining_profiles(usage, self.allow_micro)
+                if not desired:
+                    log(f"Franquia preenchida ou sem espaço para outro boot de {BOOT_GB} GB. Novas VMs: {created}.")
+                    return 0
+                choices = [(profile, domain) for profile in desired for domain in self.target_ads
+                           if profile.shape in self.images
+                           and profile.shape in self.available_shapes[domain]
+                           and eligible(profile, *usage)
+                           and (profile, domain) not in blocked]
                 if not choices:
-                    raise RuntimeError("Nenhuma opção cabe na franquia ou na cota OCI.")
+                    log("Há franquia restante, mas nenhuma opção validada ou permitida neste ciclo.")
+                    return 2
                 p, ad = choices[index % len(choices)]
                 attempts += 1
                 log(f"Tentativa {attempts}: {p.shape} | {p.cores} OCPU | {p.memory} GB | {ad}")
                 instance = self.launch(p, ad)
-                log(f"Pedido aceito: {instance.id}. Confirmando estado, sem novas criações.")
+                log(f"Pedido aceito: {instance.id}. Confirmando estado antes de novas criações.")
                 try:
                     end = min(deadline, time.monotonic() + 240)
                     while time.monotonic() < end:
                         state = self.compute.get_instance(instance.id).data.lifecycle_state
                         if state == "RUNNING":
-                            log("SUCESSO: instância RUNNING.")
-                            return 0
-                        if state in DEAD or state == "STOPPED":
                             break
+                        if state in DEAD or state == "STOPPED":
+                            log(f"Estado {state}; encerrando para reconciliar no próximo ciclo.")
+                            return 2
                         time.sleep(15)
+                    else:
+                        log("Provisionamento pendente; nenhuma nova criação neste ciclo.")
+                        return 2
                 except Exception:
                     log("Pedido aceito, mas não foi possível confirmar RUNNING.")
-                log("Estado pendente ou falha de provisionamento. Verifique a OCI; nenhuma nova criação neste ciclo.")
-                return 2
+                    return 2
+                created += 1
+                log(f"SUCESSO: instância RUNNING. Total criado neste ciclo: {created}. Continuando a busca.")
+                reservation = (instance.id, usage[3])
+                last_inventory = -float("inf")
+                index = streak = 0
+                blocked.clear()
+                # Evita consultar o inventário imediatamente após o provisionamento.
+                time.sleep(max(0, min(60, deadline - time.monotonic())))
+                continue
             except oci.exceptions.ServiceError as e:
                 kind = classify(e)
                 log(f"OCI {e.status} {e.code}: {kind}")
@@ -228,7 +274,7 @@ class Hunter:
                     log("Erro não recuperável ou resultado incerto. Encerrando para evitar duplicatas.")
                     return 1
                 if kind == "quota":
-                    if 'p' not in locals():
+                    if p is None:
                         return 1
                     blocked.add((p, ad))
                     last_inventory = -float("inf")
@@ -239,7 +285,6 @@ class Hunter:
                     except (ValueError, TypeError):
                         retry_after = 0
                     pause = delay(kind, streak, self.minimum, retry_after)
-                    # Não troca o perfil por causa de limite de chamadas.
                 else:
                     if kind == "capacity":
                         index += 1
@@ -247,7 +292,7 @@ class Hunter:
                 pause += random.uniform(0, 15)
                 log(f"Aguardando {pause:.0f}s antes da próxima tentativa.")
                 time.sleep(max(0, min(pause, deadline - time.monotonic())))
-        log(f"SEM CAPACIDADE: ciclo encerrado após {attempts} tentativas; nenhuma VM confirmada.")
+        log(f"Ciclo encerrado: {attempts} tentativas, {created} novas VMs RUNNING; busca continua no próximo agendamento.")
         return 2
 
 
