@@ -2,8 +2,14 @@ name: OCI Instance Hunter
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '17 */4 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hunter.yml'
+      - 'hunter.py'
+      - 'tests/**'
 
 permissions:
   contents: read

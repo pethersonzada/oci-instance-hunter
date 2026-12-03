@@ -77,6 +77,43 @@ class HunterRules(unittest.TestCase):
         self.assertEqual(h.run(), 2)
         self.assertEqual(h.launch.call_count, 1)
 
+    @patch("hunter.time.sleep")
+    @patch("hunter.time.monotonic", side_effect=[0, 0, 0, 0, 120, 120])
+    def test_capacity_exhaustion_finishes_successfully(self, monotonic, sleep):
+        h = Hunter.__new__(Hunter)
+        h.runtime = 120
+        h.minimum = 90
+        h.allow_micro = True
+        h.setup = Mock()
+        h.target_ads = ["AD-1"]
+        h.images = {A1: "arm-image"}
+        h.available_shapes = {"AD-1": {A1}}
+        h.inventory = Mock(return_value=(set(), (0, 0, 0, 0)))
+        h.launch = Mock(side_effect=oci.exceptions.ServiceError(
+            500, "InternalError", {}, "Out of host capacity."))
+        h.compute = Mock()
+        self.assertEqual(h.run(), 0)
+        h.launch.assert_called_once()
+        h.compute.get_instance.assert_not_called()
+
+    @patch("hunter.time.monotonic", return_value=0)
+    def test_fatal_launch_error_still_fails(self, monotonic):
+        h = Hunter.__new__(Hunter)
+        h.runtime = 120
+        h.minimum = 90
+        h.allow_micro = True
+        h.setup = Mock()
+        h.target_ads = ["AD-1"]
+        h.images = {A1: "arm-image"}
+        h.available_shapes = {"AD-1": {A1}}
+        h.inventory = Mock(return_value=(set(), (0, 0, 0, 0)))
+        h.launch = Mock(side_effect=oci.exceptions.ServiceError(
+            401, "NotAuthenticated", {}, "Authentication failed."))
+        h.compute = Mock()
+        self.assertEqual(h.run(), 1)
+        h.launch.assert_called_once()
+        h.compute.get_instance.assert_not_called()
+
     @patch("hunter.all_rows", side_effect=lambda method, *args, **kwargs: method(*args, **kwargs))
     def test_inventory_volume_keyword_only(self, all_rows):
         h = Hunter.__new__(Hunter)

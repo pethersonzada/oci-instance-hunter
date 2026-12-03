@@ -293,7 +293,8 @@ class Hunter:
                 log(f"Aguardando {pause:.0f}s antes da próxima tentativa.")
                 time.sleep(max(0, min(pause, deadline - time.monotonic())))
         log(f"Ciclo encerrado: {attempts} tentativas, {created} novas VMs RUNNING; busca continua no próximo agendamento.")
-        return 2
+        # Esgotar o tempo de busca é um resultado normal, mesmo sem novas VMs.
+        return 0
 
 
 def main():
